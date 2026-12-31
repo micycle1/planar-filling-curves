@@ -39,6 +39,48 @@ class PartsTest {
 	}
 
 	@Test
+	void tangentDiscsMatchAllPointPairs() {
+		for (int trial = 0; trial < 100; trial++) {
+			final int n = 1 + random.nextInt(100);
+			final double[] x = random.doubles(n).toArray(), y = random.doubles(n).toArray();
+			final KdTree tree = new KdTree(x, y, n);
+			for (int i = 0; i < n; i++) {
+				final double angle = 2 * Math.PI * random.nextDouble();
+				final double bx = Math.cos(angle), by = Math.sin(angle), max = 2 * random.nextDouble();
+				double expected = max;
+				for (int j = 0; j < n; j++) {
+					final double dx = x[j] - x[i], dy = y[j] - y[i];
+					final double dot = dx * bx + dy * by;
+					if (dot > 0) {
+						expected = Math.min(expected, (dx * dx + dy * dy) / (2 * dot));
+					}
+				}
+				assertEquals(expected, MedialAxis.ballRadius(tree, x, y, i, bx, by, max), 1e-12);
+			}
+		}
+	}
+
+	@Test
+	void shrinksPastAHundredSuccessiveBlockers() {
+		// Each new centre lands on the next point. The nearest point to the origin wins.
+		final double[] x = new double[121], y = new double[x.length];
+		for (int i = 1; i < x.length; i++) {
+			x[i] = Math.scalb(1.0, 1 - i);
+		}
+		final KdTree tree = new KdTree(x, y, x.length);
+		assertEquals(x[x.length - 1] / 2, MedialAxis.ballRadius(tree, x, y, 0, 1, 0, 1));
+	}
+
+	@Test
+	void tangentDiscsHandleTiesAndCoincidentNodes() {
+		final double[] x = { 0, 0, 1, 1 }, y = { 0, 0, 1, -1 };
+		final KdTree tree = new KdTree(x, y, x.length);
+		assertEquals(1, MedialAxis.ballRadius(tree, x, y, 1, 1, 0, 5));
+		assertEquals(.5, MedialAxis.ballRadius(tree, x, y, 1, 1, 0, .5));
+		assertEquals(5, MedialAxis.ballRadius(tree, x, y, 1, -1, 0, 5));
+	}
+
+	@Test
 	void sparseSolve() {
 		for (int trial = 0; trial < 100; trial++) {
 			final int n = 1 + random.nextInt(40);
