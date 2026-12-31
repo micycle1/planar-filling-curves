@@ -1,12 +1,11 @@
 package com.github.micycle1.planarfillingcurves;
 
-/** Static 2D k-d tree over a point array. Safe for concurrent reads. */
+/** Static 2D k-d tree for tangent disc queries. Safe for concurrent reads. */
 final class KdTree {
 
-	private static final int LEAF = 8;
+	private static final int LEAF = 64;
 
 	private final double[] px, py; // points, in tree order
-	private final int[] id; // tree order -> caller's index
 	private final boolean[] splitOnY; // indexed by the range's middle element
 	private final int n;
 
@@ -14,11 +13,7 @@ final class KdTree {
 		this.n = n;
 		px = java.util.Arrays.copyOf(x, n);
 		py = java.util.Arrays.copyOf(y, n);
-		id = new int[n];
 		splitOnY = new boolean[n];
-		for (int i = 0; i < n; i++) {
-			id[i] = i;
-		}
 		build(0, n);
 	}
 
@@ -61,24 +56,6 @@ final class KdTree {
 		// tangent point, coincident nodes and points behind the tangent.
 		final double d2 = dx * dx + dy * dy, projection = 2 * (dx * bx + dy * by);
 		return d2 < r * projection && d2 > 0 ? d2 / projection : r;
-	}
-
-	/** Index of the point nearest to (qx, qy). */
-	int nearest(double qx, double qy) {
-		final Query q = new Query(qx, qy);
-		search(0, n, q);
-		return id[q.best];
-	}
-
-	private static final class Query {
-		final double x, y;
-		double d2 = Double.POSITIVE_INFINITY;
-		int best = 0;
-
-		Query(double x, double y) {
-			this.x = x;
-			this.y = y;
-		}
 	}
 
 	/** A range [lo, hi) wider than LEAF is split at its middle element, along its longer side. */
@@ -129,43 +106,9 @@ final class KdTree {
 
 	private void swap(int a, int b) {
 		final double tx = px[a], ty = py[a];
-		final int ti = id[a];
 		px[a] = px[b];
 		py[a] = py[b];
-		id[a] = id[b];
 		px[b] = tx;
 		py[b] = ty;
-		id[b] = ti;
-	}
-
-	private void search(int lo, int hi, Query q) {
-		if (hi - lo <= LEAF) {
-			for (int i = lo; i < hi; i++) {
-				visit(i, q);
-			}
-			return;
-		}
-		final int mid = (lo + hi) >>> 1;
-		final double d = splitOnY[mid] ? q.y - py[mid] : q.x - px[mid];
-		visit(mid, q);
-		if (d < 0) {
-			search(lo, mid, q);
-			if (d * d < q.d2) {
-				search(mid + 1, hi, q);
-			}
-		} else {
-			search(mid + 1, hi, q);
-			if (d * d < q.d2) {
-				search(lo, mid, q);
-			}
-		}
-	}
-
-	private void visit(int i, Query q) {
-		final double dx = px[i] - q.x, dy = py[i] - q.y, d2 = dx * dx + dy * dy;
-		if (d2 < q.d2) {
-			q.d2 = d2;
-			q.best = i;
-		}
 	}
 }

@@ -17,24 +17,19 @@ class PartsTest {
 	private final Random random = new Random(1);
 
 	@Test
-	void nearestNeighbour() {
-		for (int trial = 0; trial < 200; trial++) {
-			final int n = 1 + random.nextInt(300);
-			final double[] x = new double[n], y = new double[n];
-			for (int i = 0; i < n; i++) {
-				x[i] = trial % 2 == 0 ? random.nextDouble() : random.nextInt(5) / 4d; // half with many ties
-				y[i] = random.nextDouble();
-			}
-			final KdTree tree = new KdTree(x, y, n);
-			for (int k = 0; k < 50; k++) {
-				final double qx = 2 * random.nextDouble() - .5, qy = 2 * random.nextDouble() - .5;
-				double best = Double.POSITIVE_INFINITY;
-				for (int i = 0; i < n; i++) {
-					best = Math.min(best, Math.hypot(x[i] - qx, y[i] - qy));
-				}
-				final int found = tree.nearest(qx, qy);
-				assertEquals(best, Math.hypot(x[found] - qx, y[found] - qy), 1e-15);
-			}
+	void tangentDiscsOnGridWithManySplitTies() {
+		final int side = 17;
+		final double[] x = new double[side * side], y = new double[x.length];
+		for (int i = 0; i < x.length; i++) {
+			x[i] = i % side;
+			y[i] = i / side;
+		}
+		final KdTree tree = new KdTree(x, y, x.length);
+		for (int i = 0; i < x.length; i++) {
+			assertEquals(x[i] == 0 ? 5 : .5, tree.tangentRadius(x[i], y[i], -1, 0, 5));
+			assertEquals(x[i] == side - 1 ? 5 : .5, tree.tangentRadius(x[i], y[i], 1, 0, 5));
+			assertEquals(y[i] == 0 ? 5 : .5, tree.tangentRadius(x[i], y[i], 0, -1, 5));
+			assertEquals(y[i] == side - 1 ? 5 : .5, tree.tangentRadius(x[i], y[i], 0, 1, 5));
 		}
 	}
 
@@ -63,11 +58,14 @@ class PartsTest {
 	@Test
 	void tangentDiscCanBeLimitedByThePivotOrTheFarSide() {
 		// The points at x = -1 and x = 1 limit each other until the pivot moves between them.
-		final double[] x = { -8, -4, -2, -1, 0, 1, 2, 4, 8 };
-		final double[] y = new double[x.length];
-		y[4] = 3;
+		final double[] x = new double[129], y = new double[x.length];
+		final int mid = x.length / 2;
+		for (int i = 0; i < x.length; i++) {
+			x[i] = i - mid;
+		}
+		y[mid] = 3;
 		final KdTree across = new KdTree(x, y, x.length);
-		y[4] = 0;
+		y[mid] = 0;
 		final KdTree between = new KdTree(x, y, x.length);
 		for (int sign : new int[] { 1, -1 }) {
 			assertEquals(1, across.tangentRadius(-sign, 0, sign, 0, 5));
