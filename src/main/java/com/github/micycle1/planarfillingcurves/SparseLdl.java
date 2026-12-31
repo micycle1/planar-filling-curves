@@ -8,7 +8,7 @@ import java.util.Arrays;
  * caller numbers unknowns along the curve, which leaves the matrix banded (plus
  * one dense row per closed loop), so the factor stays linear in size.
  */
-final class SparseLdl {
+final class SparseLdl implements Ldl {
 
 	private final int n;
 	private int count;
@@ -22,8 +22,8 @@ final class SparseLdl {
 		val = new double[capacity];
 	}
 
-	/** Accumulates v at (i, j). Give each symmetric pair once, in either order. */
-	void add(int i, int j, double v) {
+	@Override
+	public void add(int i, int j, double v) {
 		if (count == val.length) {
 			final int c = Math.max(16, 2 * count);
 			row = Arrays.copyOf(row, c);
@@ -35,8 +35,8 @@ final class SparseLdl {
 		val[count++] = v;
 	}
 
-	/** Factorises, then overwrites each right-hand side with its solution. */
-	void solve(double[]... rhs) {
+	@Override
+	public void solve(double[]... rhs) {
 		// upper triangle by column; duplicate entries are harmless, they get summed below
 		final int[] ap = new int[n + 1];
 		for (int k = 0; k < count; k++) {

@@ -1,7 +1,9 @@
 package com.github.micycle1.planarfillingcurves;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Random;
@@ -91,6 +93,112 @@ class PartsTest {
 		assertEquals(1, MedialAxis.ballRadius(tree, x, y, 1, 1, 0, 5));
 		assertEquals(.5, MedialAxis.ballRadius(tree, x, y, 1, 1, 0, .5));
 		assertEquals(5, MedialAxis.ballRadius(tree, x, y, 1, -1, 0, 5));
+	}
+
+	@Test
+	void reusingWorkspaceMatchesFreshDescent() {
+		final Energy.Workspace work = new Energy.Workspace();
+		// Grow, shrink, and cross the parallel threshold in both directions.
+		for (int n : new int[] { 4, 150, 12, 95, 201, 5 }) {
+			final Network net = new Network(Network.Walls.NONE, n, n);
+			for (int i = 0; i < n; i++) {
+				final double a = 2 * Math.PI * i / n;
+				net.addNode(3 * Math.cos(a), 2 * Math.sin(a), false);
+				net.addSegment(i, (i + 1) % n, 0);
+			}
+			final FillingCurve f = new FillingCurve(net, 1);
+			assertFreshDescent(work, net, f.parameters());
+			net.fixed[0] = true; // break the cycle and clear the first displacement
+			assertFreshDescent(work, net, f.parameters());
+			assertFreshDescent(work, net, f.setPowers(1.5, 3).parameters());
+			assertFreshDescent(work, net, f.setPowers(2, 2).setBending(1).parameters());
+			net.fixed[0] = false;
+			assertFreshDescent(work, net, f.setBending(0).parameters());
+		}
+	}
+
+	private static void assertFreshDescent(Energy.Workspace work, Network net, Energy.Params par) {
+		final Energy.Descent expected = Energy.descend(net, par);
+		final Energy.Descent actual = Energy.descend(net, par, work);
+		assertEquals(expected.energy(), actual.energy());
+		for (int i = 0; i < net.n; i++) {
+			assertEquals(expected.dx()[i], actual.dx()[i]);
+			assertEquals(expected.dy()[i], actual.dy()[i]);
+		}
+	}
+
+	@Test
+	void tridiagonalSolveMatchesSparseForMixedChains() {
+		// Empty, singleton, two-node, triangle and longer blocks, with gaps where nodes are pinned.
+		final int[] offsets = { 0, 0, 1, 3, 6, 15, 15, 32, 100 };
+		final int n = offsets[offsets.length - 1];
+		final TridiagonalLdl band = new TridiagonalLdl();
+		for (int trial = 0; trial < 100; trial++) {
+			band.reset(offsets);
+			final Ldl sparse = new SparseLdl(n, 4 * n);
+			final Ldl[] matrices = { sparse, band };
+			for (int k = 1; k < offsets.length; k++) {
+				final int first = offsets[k - 1], last = offsets[k] - 1;
+				final boolean closed = last - first >= 2 && (trial + k) % 2 == 0;
+				for (int i = first; i <= last; i++) {
+					final double weight = .1 + random.nextDouble();
+					sparse.add(i, i, weight);
+					band.add(i, i, weight);
+					final boolean connected = i == last ? closed : random.nextInt(10) != 0;
+					if (!connected) {
+						continue;
+					}
+					final int j = i == last ? first : i + 1;
+					final double w = 10 * random.nextDouble();
+					for (Ldl matrix : matrices) {
+						matrix.add(i, i, w);
+						matrix.add(j, j, w);
+						matrix.add(i, j, -w);
+					}
+				}
+			}
+			final double[] x = random.doubles(n).toArray(), y = random.doubles(n).toArray();
+			final double[] expectedX = x.clone(), expectedY = y.clone();
+			sparse.solve(expectedX, expectedY);
+			band.solve(x, y);
+			assertArrayEquals(expectedX, x, 1e-12);
+			assertArrayEquals(expectedY, y, 1e-12);
+		}
+	}
+
+	@Test
+	void pinnedLoopsAndOpenChainsMatchTheGeneralSolve() {
+		final Network net = new Network(Network.Walls.NONE, 0, 0);
+		for (int i = 0; i < 5; i++) {
+			final double angle = 2 * Math.PI * i / 5;
+			net.addNode(Math.cos(angle), Math.sin(angle), i == 2);
+		}
+		for (int i = 5; i < 10; i++) {
+			net.addNode(i, i % 2, i == 7);
+		}
+		for (int i = 0; i < 5; i++) {
+			net.addSegment(i, (i + 1) % 5, 0);
+		}
+		for (int i = 5; i < 9; i++) {
+			net.addSegment(i, i + 1, 1);
+		}
+		final FillingCurve f = new FillingCurve(net, 1);
+		final Energy.Descent band = Energy.descend(net, f.parameters());
+		// A zero vector field selects the coupled sparse system without changing the energy.
+		f.setAlignment((x, y) -> new Vector2D(0, 0), 1);
+		final Energy.Descent sparse = Energy.descend(net, f.parameters());
+		assertArrayEquals(sparse.dx(), band.dx(), 1e-12);
+		assertArrayEquals(sparse.dy(), band.dy(), 1e-12);
+	}
+
+	@Test
+	void tridiagonalSolveChecksTheLastPivot() {
+		final Ldl matrix = new TridiagonalLdl(new int[] { 0, 3 });
+		for (int i = 0; i < 3; i++) {
+			matrix.add(i, i, 2);
+			matrix.add(i, (i + 1) % 3, -1);
+		}
+		assertThrows(ArithmeticException.class, () -> matrix.solve(new double[3]));
 	}
 
 	@Test

@@ -48,6 +48,7 @@ public final class FillingCurve {
 	public record Step(int iteration, double energy, double meanMove, double fraction, int nodes) {
 	}
 
+	private final Energy.Workspace workspace = new Energy.Workspace();
 	private final GeometryFactory factory;
 	private final Network.Walls outline; // walls before division
 	private Network net;
@@ -113,7 +114,7 @@ public final class FillingCurve {
 	/** One iteration of the flow: descend the energy, back off until nothing crosses, redivide the curve. */
 	public Step step() {
 		prepare();
-		final Energy.Descent d = Energy.descend(net, params());
+		final Energy.Descent d = Energy.descend(net, params(), workspace);
 
 		int free = 0;
 		double sum = 0;

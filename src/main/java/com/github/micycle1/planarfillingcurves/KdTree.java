@@ -1,19 +1,32 @@
 package com.github.micycle1.planarfillingcurves;
 
-/** Static 2D k-d tree for tangent disc queries. Safe for concurrent reads. */
+/** 2D k-d tree for tangent disc queries. Safe for concurrent reads between rebuilds. */
 final class KdTree {
 
 	private static final int LEAF = 64;
 
-	private final double[] px, py; // points, in tree order
-	private final boolean[] splitOnY; // indexed by the range's middle element
-	private final int n;
+	private double[] px = {}, py = {}; // points, in tree order
+	private boolean[] splitOnY; // indexed by the range's middle element
+	private int n;
+
+	KdTree() {
+	}
 
 	KdTree(double[] x, double[] y, int n) {
+		rebuild(x, y, n);
+	}
+
+	/** Copy only the live points. The build overwrites every split used by the new tree. */
+	void rebuild(double[] x, double[] y, int n) {
 		this.n = n;
-		px = java.util.Arrays.copyOf(x, n);
-		py = java.util.Arrays.copyOf(y, n);
-		splitOnY = new boolean[n];
+		if (px.length < n) {
+			final int capacity = Math.max(n, 2 * px.length);
+			px = new double[capacity];
+			py = new double[capacity];
+			splitOnY = new boolean[capacity];
+		}
+		System.arraycopy(x, 0, px, 0, n);
+		System.arraycopy(y, 0, py, 0, n);
 		build(0, n);
 	}
 

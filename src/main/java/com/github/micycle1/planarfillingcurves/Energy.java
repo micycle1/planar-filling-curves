@@ -45,6 +45,53 @@ final class Energy {
 	record Descent(double[] dx, double[] dy, double energy) {
 	}
 
+	/** Storage owned by one FillingCurve. Geometry and coefficients are recomputed each step. */
+	static final class Workspace {
+		private final KdTree tree = new KdTree();
+		private final TridiagonalLdl band = new TridiagonalLdl();
+		private double[] lengths = {};
+		private int[] unknown, offsets = {};
+		private double[] nx, ny, weight, rMinus, rPlus, dx, dy;
+		private double[] gx = {}, gy = {}, rhs = {};
+
+		private void prepare(int n, int m) {
+			if (lengths.length < m) {
+				lengths = new double[Math.max(m, 2 * lengths.length)];
+			}
+			if (unknown == null || unknown.length < n) {
+				final int capacity = unknown == null ? n : Math.max(n, 2 * unknown.length);
+				unknown = new int[capacity];
+				nx = new double[capacity];
+				ny = new double[capacity];
+				weight = new double[capacity];
+				rMinus = new double[capacity];
+				rPlus = new double[capacity];
+				dx = new double[capacity];
+				dy = new double[capacity];
+			} else {
+				// Only these three are accumulated. Free nodes overwrite both radii.
+				Arrays.fill(nx, 0, n, 0);
+				Arrays.fill(ny, 0, n, 0);
+				Arrays.fill(weight, 0, n, 0);
+			}
+		}
+
+		private void prepareGradients(int n, boolean coupled) {
+			if (gx.length < n) {
+				final int capacity = Math.max(n, 2 * gx.length);
+				gx = new double[capacity];
+				gy = new double[capacity];
+			} else {
+				Arrays.fill(gx, 0, n, 0);
+				Arrays.fill(gy, 0, n, 0);
+			}
+			if (coupled && rhs.length < 2 * n) {
+				rhs = new double[2 * gx.length];
+			}
+		}
+	}
+
+	private final Workspace work;
 	private final Network net;
 	private final Params par;
 	private final double scale; // drawing units -> radii
@@ -54,7 +101,7 @@ final class Energy {
 	private final int[] unknown; // node -> its index in the linear system, or -1
 	private final int unknowns;
 	private final boolean coupled;
-	private final SparseLdl hessian;
+	private final Ldl hessian;
 	private final double[] gx, gy; // gradient, by unknown
 	private double energy;
 
@@ -63,36 +110,60 @@ final class Energy {
 	/** Disc radius on the side of -normal and +normal. */
 	final double[] rMinus, rPlus;
 
-	private Energy(Network net, Params par) {
+	private Energy(Network net, Params par, Workspace work) {
 		this.net = net;
 		this.par = par;
+		this.work = work;
+		work.prepare(net.n, net.m);
 		scale = 1 / par.radius;
 		inc = net.incidence();
-		lengths = new double[net.m];
+		lengths = work.lengths;
 		for (int s = 0; s < net.m; s++) {
 			lengths[s] = net.length(s);
 		}
-		unknown = new int[net.n];
-		unknowns = number();
+		unknown = work.unknown;
 		coupled = par.p != 2 || par.q != 2 || par.alignment > 0;
+		final List<int[]> chains = net.chains(inc);
+		final boolean banded = !coupled && par.bending == 0;
+		if (banded && work.offsets.length != chains.size() + 1) {
+			work.offsets = new int[chains.size() + 1];
+		}
+		final int[] offsets = banded ? work.offsets : null;
+		unknowns = number(chains, offsets);
+		// A free junction is numbered after the chain ranges and couples them.
+		if (offsets != null && offsets[chains.size()] == unknowns) {
+			work.band.reset(offsets);
+			hessian = work.band;
+		} else {
+			hessian = sparseHessian();
+		}
+		work.prepareGradients(unknowns, coupled);
+		gx = work.gx;
+		gy = work.gy;
+		nx = work.nx;
+		ny = work.ny;
+		weight = work.weight;
+		rMinus = work.rMinus;
+		rPlus = work.rPlus;
+	}
+
+	private SparseLdl sparseHessian() {
 		// Upper triangle for two endpoints per segment, then one block per free node.
 		int capacity = coupled ? 10 * net.m + 3 * unknowns : 3 * net.m + unknowns;
 		if (par.bending > 0) {
 			// Six scalar blocks per bend, each diagonal even in a coupled system.
 			capacity += (coupled ? 12 : 6) * net.m;
 		}
-		hessian = new SparseLdl(coupled ? 2 * unknowns : unknowns, capacity);
-		gx = new double[unknowns];
-		gy = new double[unknowns];
-		nx = new double[net.n];
-		ny = new double[net.n];
-		weight = new double[net.n];
-		rMinus = new double[net.n];
-		rPlus = new double[net.n];
+		return new SparseLdl(coupled ? 2 * unknowns : unknowns, capacity);
 	}
 
 	static Descent descend(Network net, Params par) {
-		final Energy e = new Energy(net, par);
+		return descend(net, par, new Workspace());
+	}
+
+	/** The first net.n displacements are valid until this workspace is used again. */
+	static Descent descend(Network net, Params par, Workspace work) {
+		final Energy e = new Energy(net, par, work);
 		e.measure();
 		e.addLength();
 		if (par.bending > 0) {
@@ -104,7 +175,7 @@ final class Energy {
 
 	/** Normals, weights and medial discs only. */
 	static Energy measured(Network net, Params par) {
-		final Energy e = new Energy(net, par);
+		final Energy e = new Energy(net, par, new Workspace());
 		e.measure();
 		return e;
 	}
@@ -114,11 +185,14 @@ final class Energy {
 	 * the factor sparse. Chains that have shrunk to a speck are left out, i.e.
 	 * frozen: they won't grow back, and would end in division by zero.
 	 */
-	private int number() {
-		Arrays.fill(unknown, -1);
-		final List<int[]> chains = net.chains(inc);
+	private int number(List<int[]> chains, int[] offsets) {
+		Arrays.fill(unknown, 0, net.n, -1);
 		int k = 0;
-		for (int[] c : chains) {
+		for (int chain = 0; chain < chains.size(); chain++) {
+			if (offsets != null) {
+				offsets[chain] = k;
+			}
+			final int[] c = chains.get(chain);
 			if (collapsed(c)) {
 				continue;
 			}
@@ -127,6 +201,9 @@ final class Energy {
 					unknown[i] = k++;
 				}
 			}
+		}
+		if (offsets != null) {
+			offsets[chains.size()] = k;
 		}
 		for (int i = net.walls.count; i < net.n; i++) {
 			if (!net.fixed[i] && inc.degree(i) > 2) {
@@ -175,7 +252,8 @@ final class Energy {
 				}
 			}
 		}
-		final KdTree tree = new KdTree(net.x, net.y, net.n);
+		final KdTree tree = work.tree;
+		tree.rebuild(net.x, net.y, net.n);
 		if (unknowns < PARALLEL_THRESHOLD) {
 			for (int i = net.walls.count; i < net.n; i++) {
 				measureDiscs(tree, i);
@@ -349,7 +427,7 @@ final class Energy {
 	private Descent solve() {
 		final double[] d;
 		if (coupled) {
-			d = new double[2 * unknowns];
+			d = work.rhs;
 			for (int u = 0; u < unknowns; u++) {
 				d[2 * u] = -gx[u];
 				d[2 * u + 1] = -gy[u];
@@ -359,12 +437,14 @@ final class Energy {
 			d = null;
 			hessian.solve(gx, gy);
 		}
-		final double[] dx = new double[net.n], dy = new double[net.n];
+		final double[] dx = work.dx, dy = work.dy;
 		for (int i = 0; i < net.n; i++) {
 			final int u = unknown[i];
 			if (u >= 0) {
 				dx[i] = (coupled ? d[2 * u] : -gx[u]) * par.radius;
 				dy[i] = (coupled ? d[2 * u + 1] : -gy[u]) * par.radius;
+			} else {
+				dx[i] = dy[i] = 0;
 			}
 		}
 		return new Descent(dx, dy, energy * par.radius);
