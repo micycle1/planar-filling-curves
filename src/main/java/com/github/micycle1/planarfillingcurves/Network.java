@@ -57,7 +57,7 @@ final class Network {
 		}
 
 		private int pieces(int s, double maxLength) {
-			final double len = Math.hypot(x[b[s]] - x[a[s]], y[b[s]] - y[a[s]]);
+			final double len = norm(x[b[s]] - x[a[s]], y[b[s]] - y[a[s]]);
 			return Math.max(1, (int) Math.ceil(len / maxLength - 1e-9));
 		}
 	}
@@ -111,7 +111,13 @@ final class Network {
 	}
 
 	double length(int s) {
-		return Math.hypot(x[b[s]] - x[a[s]], y[b[s]] - y[a[s]]);
+		return norm(x[b[s]] - x[a[s]], y[b[s]] - y[a[s]]);
+	}
+
+	static double norm(double dx, double dy) {
+		final double d2 = dx * dx + dy * dy;
+		// Fall back to scaled arithmetic if squaring overflowed or lost precision.
+		return d2 >= Double.MIN_NORMAL && d2 < Double.POSITIVE_INFINITY ? Math.sqrt(d2) : Math.hypot(dx, dy);
 	}
 
 	/** The same curve against differently divided walls (of the same linework). */

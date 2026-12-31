@@ -34,6 +34,9 @@ final class Energy {
 	/** Shortest segment length, in radii, to take at face value. Only collapsing chains get near it. */
 	private static final double TINY = 1e-6;
 
+	/** Below this many free nodes, scheduling the disc queries costs more than it saves. */
+	private static final int PARALLEL_THRESHOLD = 64;
+
 	record Params(double radius, double maxRadius, double p, double q, double bending, double alignment, VectorField field,
 			DoubleBinaryOperator density) {
 	}
@@ -46,6 +49,7 @@ final class Energy {
 	private final Params par;
 	private final double scale; // drawing units -> radii
 	private final Network.Incidence inc;
+	private final double[] lengths; // per segment, in drawing units
 
 	private final int[] unknown; // node -> its index in the linear system, or -1
 	private final int unknowns;
@@ -64,10 +68,20 @@ final class Energy {
 		this.par = par;
 		scale = 1 / par.radius;
 		inc = net.incidence();
+		lengths = new double[net.m];
+		for (int s = 0; s < net.m; s++) {
+			lengths[s] = net.length(s);
+		}
 		unknown = new int[net.n];
 		unknowns = number();
 		coupled = par.p != 2 || par.q != 2 || par.alignment > 0;
-		hessian = new SparseLdl(coupled ? 2 * unknowns : unknowns, (coupled ? 8 : 3) * net.m + (par.bending > 0 ? 9 * net.m : 0));
+		// Upper triangle for two endpoints per segment, then one block per free node.
+		int capacity = coupled ? 10 * net.m + 3 * unknowns : 3 * net.m + unknowns;
+		if (par.bending > 0) {
+			// Six scalar blocks per bend, each diagonal even in a coupled system.
+			capacity += (coupled ? 12 : 6) * net.m;
+		}
+		hessian = new SparseLdl(coupled ? 2 * unknowns : unknowns, capacity);
 		gx = new double[unknowns];
 		gy = new double[unknowns];
 		nx = new double[net.n];
@@ -105,7 +119,7 @@ final class Energy {
 		final List<int[]> chains = net.chains(inc);
 		int k = 0;
 		for (int[] c : chains) {
-			if (length(c) < 1e-3 * par.radius) {
+			if (collapsed(c)) {
 				continue;
 			}
 			for (int i : c) {
@@ -122,17 +136,29 @@ final class Energy {
 		return k;
 	}
 
-	private double length(int[] c) {
-		double sum = 0;
-		for (int i = 1; i < c.length; i++) {
-			sum += Math.hypot(net.x[c[i]] - net.x[c[i - 1]], net.y[c[i]] - net.y[c[i - 1]]);
+	private boolean collapsed(int[] c) {
+		final double threshold = 1e-3 * par.radius;
+		if (c.length == 2) {
+			// A lone segment can only contribute a loose end here. Junctions are numbered separately.
+			final int end = inc.degree(c[0]) == 1 ? c[0] : c[1];
+			return inc.degree(end) == 1 && lengths[inc.seg()[inc.start()[end]]] < threshold;
 		}
-		return sum;
+		// Find the first segment from the degree-two interior, avoiding a scan at a junction.
+		int s = inc.seg()[inc.start()[c[1]]];
+		if (net.a[s] != c[0] && net.b[s] != c[0]) {
+			s = inc.other(c[1], s);
+		}
+		double sum = lengths[s];
+		for (int i = 1; i < c.length - 1 && sum < threshold; i++) {
+			s = inc.other(c[i], s);
+			sum += lengths[s];
+		}
+		return sum < threshold;
 	}
 
 	private void measure() {
 		for (int s = 0; s < net.m; s++) {
-			final double len = net.length(s);
+			final double len = lengths[s];
 			if (len * scale < TINY) {
 				continue; // no direction to speak of
 			}
@@ -142,7 +168,7 @@ final class Energy {
 				weight[v] += len / 2;
 				nx[v] -= ty;
 				ny[v] += tx;
-				if (Math.hypot(nx[v], ny[v]) < 1e-5) {
+				if (nx[v] * nx[v] + ny[v] * ny[v] < 1e-10) {
 					// the tip of a closed fold: look along the strand instead of across it
 					nx[v] -= .01 * tx;
 					ny[v] -= .01 * ty;
@@ -150,39 +176,66 @@ final class Energy {
 			}
 		}
 		final KdTree tree = new KdTree(net.x, net.y, net.n);
-		IntStream.range(net.walls.count, net.n).parallel().filter(i -> unknown[i] >= 0).forEach(i -> {
-			final double l = Math.hypot(nx[i], ny[i]);
-			if (l > 0) {
-				nx[i] /= l;
-				ny[i] /= l;
+		if (unknowns < PARALLEL_THRESHOLD) {
+			for (int i = net.walls.count; i < net.n; i++) {
+				measureDiscs(tree, i);
 			}
-			rMinus[i] = MedialAxis.ballRadius(tree, net.x, net.y, i, -nx[i], -ny[i], par.maxRadius);
-			rPlus[i] = MedialAxis.ballRadius(tree, net.x, net.y, i, nx[i], ny[i], par.maxRadius);
-		});
+		} else {
+			IntStream.range(net.walls.count, net.n).parallel().forEach(i -> measureDiscs(tree, i));
+		}
+	}
+
+	private void measureDiscs(KdTree tree, int i) {
+		if (unknown[i] < 0) {
+			return;
+		}
+		final double l = Math.sqrt(nx[i] * nx[i] + ny[i] * ny[i]);
+		if (l > 0) {
+			nx[i] /= l;
+			ny[i] /= l;
+		}
+		rMinus[i] = MedialAxis.ballRadius(tree, net.x, net.y, i, -nx[i], -ny[i], par.maxRadius);
+		rPlus[i] = MedialAxis.ballRadius(tree, net.x, net.y, i, nx[i], ny[i], par.maxRadius);
 	}
 
 	/** Eq. 5, generalised to |d|^p / l, plus the field-alignment term |d x X|^2 / l. */
 	private void addLength() {
-		final boolean aligned = par.alignment > 0;
+		final Vector2D[] directions = par.alignment > 0 ? new Vector2D[net.n] : null;
 		for (int s = 0; s < net.m; s++) {
 			final int i = net.a[s], j = net.b[s], ui = unknown[i], uj = unknown[j];
 			if (ui < 0 && uj < 0) {
 				continue;
 			}
 			final double dx = (net.x[j] - net.x[i]) * scale, dy = (net.y[j] - net.y[i]) * scale;
-			final double len = Math.max(Math.hypot(dx, dy), TINY);
+			final double len = Math.max(lengths[s] * scale, TINY);
 
 			// f(d) = |d|^p / len: gradient c d, Hessian c (I + (p - 2) d d' / |d|^2)
-			final double c = par.p * Math.pow(len, par.p - 3);
+			final double c;
+			double hxx, hxy, hyy;
+			if (par.p == 2) {
+				c = 2 / len;
+				energy += len;
+				hxx = hyy = c;
+				hxy = 0;
+			} else {
+				c = par.p * Math.pow(len, par.p - 3);
+				energy += Math.pow(len, par.p - 1);
+				final double k = c * (par.p - 2) / (len * len);
+				hxx = c + k * dx * dx;
+				hxy = k * dx * dy;
+				hyy = c + k * dy * dy;
+			}
 			double fx = c * dx, fy = c * dy;
-			energy += Math.pow(len, par.p - 1);
-			final double k = c * (par.p - 2) / (len * len);
-			double hxx = c + k * dx * dx, hxy = k * dx * dy, hyy = c + k * dy * dy;
 
-			if (aligned) {
-				for (int v : new int[] { i, j }) {
-					final Vector2D dir = par.field.at(net.x[v], net.y[v]);
-					final double cross = dx * dir.getY() - dy * dir.getX(), w = par.alignment / len;
+			if (directions != null) {
+				final double w = par.alignment / len;
+				for (int side = 0; side < 2; side++) {
+					final int v = side == 0 ? i : j;
+					if (directions[v] == null) {
+						directions[v] = par.field.at(net.x[v], net.y[v]);
+					}
+					final Vector2D dir = directions[v];
+					final double cross = dx * dir.getY() - dy * dir.getX();
 					energy += w * cross * cross / 2;
 					fx += w * cross * dir.getY();
 					fy -= w * cross * dir.getX();
@@ -217,7 +270,7 @@ final class Energy {
 			}
 			final int s0 = inc.seg()[inc.start()[i]], s1 = inc.other(i, s0);
 			final int h = net.a[s0] == i ? net.b[s0] : net.a[s0], j = net.a[s1] == i ? net.b[s1] : net.a[s1];
-			final double l0 = Math.max(net.length(s0) * scale, TINY), l1 = Math.max(net.length(s1) * scale, TINY);
+			final double l0 = Math.max(lengths[s0] * scale, TINY), l1 = Math.max(lengths[s1] * scale, TINY);
 			u[0] = unknown[h];
 			u[1] = unknown[i];
 			u[2] = unknown[j];
@@ -259,6 +312,14 @@ final class Energy {
 			// f(x) = w Q^(q/2), Q = |x - c0|^2 + |x - c1|^2, dQ/dx = 2 e
 			final double sum = rm * rm + rp * rp;
 			final double ex = (rm - rp) * nx[i], ey = (rm - rp) * ny[i];
+			if (par.q == 2) {
+				final double c = 2 * w;
+				energy += w * sum;
+				gx[u] += c * ex;
+				gy[u] += c * ey;
+				addBlock(u, u, 2 * c, 0, 2 * c);
+				continue;
+			}
 			final double c = w * par.q * Math.pow(sum, par.q / 2 - 1);
 			energy += w * Math.pow(sum, par.q / 2);
 			gx[u] += c * ex;
@@ -276,34 +337,34 @@ final class Energy {
 		}
 		hessian.add(2 * i, 2 * j, xx);
 		hessian.add(2 * i + 1, 2 * j + 1, yy);
-		hessian.add(2 * i, 2 * j + 1, xy);
-		if (i != j) {
-			hessian.add(2 * i + 1, 2 * j, xy);
+		if (xy != 0) {
+			hessian.add(2 * i, 2 * j + 1, xy);
+			if (i != j) {
+				hessian.add(2 * i + 1, 2 * j, xy);
+			}
 		}
 	}
 
 	/** Eq. 10: H d = -g. */
 	private Descent solve() {
-		final double[] d = new double[2 * unknowns];
+		final double[] d;
 		if (coupled) {
+			d = new double[2 * unknowns];
 			for (int u = 0; u < unknowns; u++) {
 				d[2 * u] = -gx[u];
 				d[2 * u + 1] = -gy[u];
 			}
 			hessian.solve(d);
 		} else {
+			d = null;
 			hessian.solve(gx, gy);
-			for (int u = 0; u < unknowns; u++) {
-				d[2 * u] = -gx[u];
-				d[2 * u + 1] = -gy[u];
-			}
 		}
 		final double[] dx = new double[net.n], dy = new double[net.n];
 		for (int i = 0; i < net.n; i++) {
 			final int u = unknown[i];
 			if (u >= 0) {
-				dx[i] = d[2 * u] * par.radius;
-				dy[i] = d[2 * u + 1] * par.radius;
+				dx[i] = (coupled ? d[2 * u] : -gx[u]) * par.radius;
+				dy[i] = (coupled ? d[2 * u + 1] : -gy[u]) * par.radius;
 			}
 		}
 		return new Descent(dx, dy, energy * par.radius);

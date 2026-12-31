@@ -2,9 +2,10 @@ package com.github.micycle1.planarfillingcurves;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.IntConsumer;
 
-import org.locationtech.jts.algorithm.Distance;
 import org.locationtech.jts.geom.Coordinate;
+import org.locationtech.jts.util.IntArrayList;
 
 /**
  * Self-intersection test (section 3.3.1). The original compares segments that
@@ -16,7 +17,6 @@ final class Crossings {
 
 	private final Network net;
 	private final int m, total; // segments [0, m) are curve, [m, total) are wall
-	private boolean wallsOnly;
 	private double tolerance;
 
 	// grid, over the curve's extent only: walls elsewhere can't be crossed
@@ -32,17 +32,28 @@ final class Crossings {
 
 	/** Whether the curve touches itself or a wall anywhere but at shared nodes. */
 	static boolean any(Network net) {
-		return !new Crossings(net).find(true).isEmpty();
+		return new Crossings(net).find(false, null) >= 0;
+	}
+
+	static Coordinate first(Network net) {
+		final int s = new Crossings(net).find(false, null);
+		return s < 0 ? null : midpoint(net, s);
+	}
+
+	private static Coordinate midpoint(Network net, int s) {
+		final int p = net.a[s], q = net.b[s];
+		return new Coordinate((net.x[p] + net.x[q]) / 2, (net.y[p] + net.y[q]) / 2);
 	}
 
 	/** Everywhere the curve touches itself or a wall, give or take a segment. Places may repeat. */
 	static List<Coordinate> all(Network net) {
 		final List<Coordinate> out = new ArrayList<>();
-		for (int s : new Crossings(net).find(false)) {
-			final int p = net.a[s], q = net.b[s];
-			out.add(new Coordinate((net.x[p] + net.x[q]) / 2, (net.y[p] + net.y[q]) / 2));
-		}
+		new Crossings(net).find(false, s -> out.add(midpoint(net, s)));
 		return out;
+	}
+
+	static boolean anyThroughWalls(Network net, double[] x, double[] y) {
+		return findThroughWalls(net, x, y, null);
 	}
 
 	/**
@@ -51,21 +62,25 @@ final class Crossings {
 	 * loop stepping over a wall whole.
 	 */
 	static int[] throughWalls(Network net, double[] x, double[] y) {
+		final IntArrayList hits = new IntArrayList();
+		findThroughWalls(net, x, y, hits::add);
+		return hits.toArray();
+	}
+
+	private static boolean findThroughWalls(Network net, double[] x, double[] y, IntConsumer hit) {
 		final Network.Walls w = net.walls;
 		if (w.a.length == 0) {
-			return new int[0];
+			return false;
 		}
-		final Network paths = new Network(w, 2 * net.n, net.n);
-		final int[] mover = new int[net.n];
+		final int count = net.n - w.count;
+		final Network paths = new Network(w, w.count + 2 * count, count);
 		for (int i = w.count; i < net.n; i++) {
 			if (!net.fixed[i]) {
-				mover[paths.m] = i;
-				paths.addSegment(paths.addNode(net.x[i], net.y[i], false), paths.addNode(x[i], y[i], false), 0);
+				// Each trajectory is its own chain, identified by the moving node.
+				paths.addSegment(paths.addNode(net.x[i], net.y[i], false), paths.addNode(x[i], y[i], false), i);
 			}
 		}
-		final Crossings c = new Crossings(paths);
-		c.wallsOnly = true;
-		return c.find(false).stream().mapToInt(s -> mover[s]).toArray();
+		return new Crossings(paths).find(true, hit == null ? null : s -> hit.accept(paths.chain[s])) >= 0;
 	}
 
 	private int from(int s) {
@@ -76,27 +91,28 @@ final class Crossings {
 		return s < m ? net.b[s] : net.walls.b[s - m];
 	}
 
-	/** Curve segments that meet something, once per meeting (or more, if it spans cells). */
-	private List<Integer> find(boolean firstOnly) {
-		final List<Integer> hits = new ArrayList<>();
+	/** Returns a meeting segment or -1. With no collector, stop at the first meeting. */
+	private int find(boolean wallsOnly, IntConsumer hit) {
 		if (m == 0) {
-			return hits;
+			return -1;
 		}
+		int found = -1;
 		buildGrid();
 		for (int c = 0; c < nx * ny; c++) {
 			// segments are in order within a cell, so walls come last
 			for (int p = start[c]; p < start[c + 1] && items[p] < m; p++) {
 				for (int q = p + 1; q < start[c + 1]; q++) {
 					if (!(wallsOnly && items[q] < m) && meet(items[p], items[q])) {
-						hits.add(items[p]);
-						if (firstOnly) {
-							return hits;
+						found = items[p];
+						if (hit == null) {
+							return found;
 						}
+						hit.accept(found);
 					}
 				}
 			}
 		}
-		return hits;
+		return found;
 	}
 
 	private void buildGrid() {
@@ -181,12 +197,33 @@ final class Crossings {
 			final double dot = d1x * d2x + d1y * d2y;
 			return parallel && (p0 == q0 || p1 == q1 ? dot > 0 : dot < 0);
 		}
-		if (parallel) {
-			return Distance.segmentToSegment(new Coordinate(px, py), new Coordinate(net.x[p1], net.y[p1]), new Coordinate(qx, qy),
-					new Coordinate(net.x[q1], net.y[q1])) < Math.sqrt(tolerance * EPS);
-		}
 		final double ex = qx - px, ey = qy - py;
-		final double t1 = (ex * d2y - ey * d2x) / cross, t2 = (ex * d1y - ey * d1x) / cross;
-		return t1 > -EPS && t1 < 1 + EPS && t2 > -EPS && t2 < 1 + EPS;
+		if (cross != 0) {
+			final double t1 = (ex * d2y - ey * d2x) / cross, t2 = (ex * d1y - ey * d1x) / cross;
+			if (!parallel) {
+				return t1 > -EPS && t1 < 1 + EPS && t2 > -EPS && t2 < 1 + EPS;
+			}
+			// Nearly parallel segments can still cross far from all four endpoints.
+			if (t1 >= 0 && t1 <= 1 && t2 >= 0 && t2 <= 1) {
+				return true;
+			}
+		}
+		return near(p0, q0, q1) || near(p1, q0, q1) || near(q0, p0, p1) || near(q1, p0, p1);
+	}
+
+	/** Point-to-segment distance test, including a stationary movement segment. */
+	private boolean near(int p, int a, int b) {
+		final double dx = net.x[b] - net.x[a], dy = net.y[b] - net.y[a];
+		double x = net.x[p] - net.x[a], y = net.y[p] - net.y[a];
+		final double dot = x * dx + y * dy, len2 = dx * dx + dy * dy;
+		if (dot >= len2) {
+			x = net.x[p] - net.x[b];
+			y = net.y[p] - net.y[b];
+		} else if (dot > 0) {
+			final double t = dot / len2;
+			x -= t * dx;
+			y -= t * dy;
+		}
+		return x * x + y * y < tolerance * EPS;
 	}
 }

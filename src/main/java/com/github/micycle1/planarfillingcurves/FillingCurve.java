@@ -90,9 +90,9 @@ public final class FillingCurve {
 		factory = curve.getFactory();
 		net = NetworkBuilder.build(domain, curve, pins);
 		outline = net.walls;
-		final List<Coordinate> crossings = Crossings.all(net);
-		if (!crossings.isEmpty()) {
-			throw new IllegalArgumentException("curve crosses itself or the domain's boundary near " + crossings.get(0));
+		final Coordinate crossing = Crossings.first(net);
+		if (crossing != null) {
+			throw new IllegalArgumentException("curve crosses itself or the domain's boundary near " + crossing);
 		}
 	}
 
@@ -120,7 +120,7 @@ public final class FillingCurve {
 		for (int i = net.walls.count; i < net.n; i++) {
 			if (!net.fixed[i]) {
 				free++;
-				sum += Math.hypot(d.dx()[i], d.dy()[i]);
+				sum += Network.norm(d.dx()[i], d.dy()[i]);
 			}
 		}
 		final double meanMove = free == 0 ? 0 : sum / free;
@@ -140,7 +140,7 @@ public final class FillingCurve {
 		for (int k = 0; k < MAX_BACKTRACKS; k++, step *= SHRINK) {
 			Arrays.fill(t, step);
 			final Move m = new Move(d, t);
-			if (m.throughWalls.length == 0 && !Crossings.any(m.result())) {
+			if (!Crossings.anyThroughWalls(net, m.x, m.y) && !Crossings.any(m.result())) {
 				net = m.result();
 				return step;
 			}
@@ -161,10 +161,11 @@ public final class FillingCurve {
 		Arrays.fill(t, 1);
 		for (int k = 0; k < MAX_LOCAL_BACKTRACKS; k++) {
 			final Move m = new Move(d, t);
-			for (int i : m.throughWalls) {
+			final int[] throughWalls = Crossings.throughWalls(net, m.x, m.y);
+			for (int i : throughWalls) {
 				t[i] /= 2;
 			}
-			if (m.throughWalls.length > 0) {
+			if (throughWalls.length > 0) {
 				continue;
 			}
 			final List<Coordinate> crossings = Crossings.all(m.result());
@@ -177,10 +178,10 @@ public final class FillingCurve {
 				return sum / (t.length - m.first);
 			}
 			// a widening neighbourhood, by where nodes are now or would have gone
-			final double reach = (2 + k / 6.0) * h;
+			final double reach = (2 + k / 6.0) * h, reach2 = reach * reach;
 			for (int i = m.first; i < t.length; i++) {
 				for (Coordinate c : crossings) {
-					if (Math.hypot(net.x[i] - c.x, net.y[i] - c.y) < reach || Math.hypot(m.x[i] - c.x, m.y[i] - c.y) < reach) {
+					if (within(net.x[i], net.y[i], c, reach2) || within(m.x[i], m.y[i], c, reach2)) {
 						t[i] /= 2;
 						break;
 					}
@@ -190,11 +191,15 @@ public final class FillingCurve {
 		return 0;
 	}
 
+	private static boolean within(double x, double y, Coordinate c, double reach2) {
+		final double dx = x - c.x, dy = y - c.y;
+		return dx * dx + dy * dy < reach2;
+	}
+
 	/** The current curve displaced by d, each node scaled by its t. */
 	private final class Move {
 		final int first = net.walls.count;
 		final double[] x = net.x.clone(), y = net.y.clone();
-		final int[] throughWalls;
 		private Network result;
 
 		Move(Energy.Descent d, double[] t) {
@@ -202,7 +207,6 @@ public final class FillingCurve {
 				x[i] += t[i] * d.dx()[i];
 				y[i] += t[i] * d.dy()[i];
 			}
-			throughWalls = Crossings.throughWalls(net, x, y);
 		}
 
 		Network result() {

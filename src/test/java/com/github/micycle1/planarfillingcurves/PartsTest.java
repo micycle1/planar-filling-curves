@@ -1,6 +1,7 @@
 package com.github.micycle1.planarfillingcurves;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Random;
@@ -8,6 +9,7 @@ import java.util.Random;
 import org.junit.jupiter.api.Test;
 import org.locationtech.jts.algorithm.RobustLineIntersector;
 import org.locationtech.jts.geom.Coordinate;
+import org.locationtech.jts.math.Vector2D;
 
 /** The supporting machinery against brute force. */
 class PartsTest {
@@ -108,15 +110,71 @@ class PartsTest {
 	}
 
 	@Test
+	void freezesOnlyCollapsedBranches() {
+		final Network net = new Network(Network.Walls.NONE, 0, 0);
+		final int centre = net.addNode(0, 0, false);
+		final int shortEnd = net.addNode(0, .0005, false), longEnd = net.addNode(-1, 0, false);
+		final int mid = net.addNode(.0006, 0, false), end = net.addNode(.0012, 0, false);
+		net.addSegment(shortEnd, centre, 0);
+		net.addSegment(centre, longEnd, 1);
+		net.addSegment(mid, end, 2);
+		net.addSegment(centre, mid, 2);
+		final Energy e = Energy.measured(net, new FillingCurve(net, 1).parameters());
+		assertEquals(0, e.rPlus[shortEnd]);
+		assertTrue(e.rPlus[centre] > 0);
+		assertTrue(e.rPlus[longEnd] > 0);
+		assertTrue(e.rPlus[mid] > 0);
+		assertTrue(e.rPlus[end] > 0);
+	}
+
+	@Test
+	void samplesAlignmentOncePerNodePerDescent() {
+		final Network net = new Network(Network.Walls.NONE, 0, 0);
+		final int a = net.addNode(0, 0, true), b = net.addNode(1, 1, false), c = net.addNode(2, 0, false);
+		net.addSegment(a, b, 0);
+		net.addSegment(b, c, 0);
+		final int[] calls = new int[3];
+		final FillingCurve f = new FillingCurve(net, 1).setAlignment((x, y) -> {
+			calls[(int) x]++;
+			return new Vector2D(1, 0);
+		}, 1).setBending(1);
+		for (int step = 1; step <= 2; step++) {
+			final Energy.Descent d = Energy.descend(net, f.parameters());
+			assertTrue(Double.isFinite(d.energy()));
+			for (int count : calls) {
+				assertEquals(step, count);
+			}
+		}
+	}
+
+	@Test
+	void parallelSegmentTolerance() {
+		final Network net = new Network(Network.Walls.NONE, 0, 0);
+		net.addSegment(net.addNode(0, 0, false), net.addNode(1, 0, false), 0);
+		final int p = net.addNode(.5, 0, false), q = net.addNode(1.5, 0, false);
+		net.addSegment(p, q, 0);
+		assertTrue(Crossings.any(net));
+		net.y[p] = net.y[q] = .9e-6;
+		assertTrue(Crossings.any(net));
+		net.y[p] = net.y[q] = 1.1e-6;
+		assertFalse(Crossings.any(net));
+		net.y[p] = net.y[q] = 0;
+		net.x[p] = 1.01;
+		assertFalse(Crossings.any(net));
+	}
+
+	@Test
 	void steppingOverAWallIsACrossing() {
 		final Network net = new Network(new Network.Walls(new double[] { 0, 0 }, new double[] { -5, 5 }, new int[] { 0 }, new int[] { 1 }), 0, 0);
 		final int p = net.addNode(-1, 0, false), q = net.addNode(-1, 1, false);
 		net.addSegment(p, q, 0);
 		final double[] x = net.x.clone(), y = net.y.clone();
 		x[p] = 1;
+		assertTrue(Crossings.anyThroughWalls(net, x, y));
 		assertEquals(1, Crossings.throughWalls(net, x, y).length);
 		assertEquals(p, Crossings.throughWalls(net, x, y)[0]);
 		x[p] = -.5;
+		assertFalse(Crossings.anyThroughWalls(net, x, y));
 		assertEquals(0, Crossings.throughWalls(net, x, y).length);
 	}
 }
