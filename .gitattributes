@@ -1,0 +1,2 @@
+# ReferenceTest splits on \n, so keep LF even with core.autocrlf
+/src/test/resources/com/github/micycle1/planarfillingcurves/*.txt text eol=lf
