@@ -1,6 +1,6 @@
 package com.github.micycle1.planarfillingcurves;
 
-/** Static 2D k-d tree over a point array, for nearest-neighbour queries only. Safe for concurrent reads. */
+/** Static 2D k-d tree over a point array. Safe for concurrent reads. */
 final class KdTree {
 
 	private static final int LEAF = 8;
@@ -20,6 +20,47 @@ final class KdTree {
 			id[i] = i;
 		}
 		build(0, n);
+	}
+
+	/** Largest empty disc tangent at (x, y) with centre along the unit vector (bx, by). */
+	double tangentRadius(double x, double y, double bx, double by, double maxRadius) {
+		return tangentRadius(0, n, x, y, bx, by, maxRadius);
+	}
+
+	private double tangentRadius(int lo, int hi, double x, double y, double bx, double by, double r) {
+		while (hi - lo > LEAF) {
+			final int mid = (lo + hi) >>> 1;
+			final double split = splitOnY[mid] ? py[mid] - y : px[mid] - x;
+			final double axis = splitOnY[mid] ? by : bx;
+			// Visit the side containing the tangent point first. The smaller disc
+			// spans [r * (axis - 1), r * (axis + 1)] relative to that point.
+			if (split > 0) {
+				r = tangentRadius(lo, mid, x, y, bx, by, r);
+				if (split >= r * (axis + 1)) {
+					return r;
+				}
+				lo = mid + 1;
+			} else {
+				r = tangentRadius(mid + 1, hi, x, y, bx, by, r);
+				if (split <= r * (axis - 1)) {
+					return r;
+				}
+				hi = mid;
+			}
+			// The disc still crosses the split. Test the pivot and continue on the far side.
+			r = shrink(px[mid] - x, py[mid] - y, bx, by, r);
+		}
+		for (int i = lo; i < hi; i++) {
+			r = shrink(px[i] - x, py[i] - y, bx, by, r);
+		}
+		return r;
+	}
+
+	private static double shrink(double dx, double dy, double bx, double by, double r) {
+		// Only points inside the disc can limit it. This also excludes the
+		// tangent point, coincident nodes and points behind the tangent.
+		final double d2 = dx * dx + dy * dy, projection = 2 * (dx * bx + dy * by);
+		return d2 < r * projection && d2 > 0 ? d2 / projection : r;
 	}
 
 	/** Index of the point nearest to (qx, qy). */

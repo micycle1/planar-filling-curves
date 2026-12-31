@@ -61,6 +61,21 @@ class PartsTest {
 	}
 
 	@Test
+	void tangentDiscCanBeLimitedByThePivotOrTheFarSide() {
+		// The points at x = -1 and x = 1 limit each other until the pivot moves between them.
+		final double[] x = { -8, -4, -2, -1, 0, 1, 2, 4, 8 };
+		final double[] y = new double[x.length];
+		y[4] = 3;
+		final KdTree across = new KdTree(x, y, x.length);
+		y[4] = 0;
+		final KdTree between = new KdTree(x, y, x.length);
+		for (int sign : new int[] { 1, -1 }) {
+			assertEquals(1, across.tangentRadius(-sign, 0, sign, 0, 5));
+			assertEquals(.5, between.tangentRadius(-sign, 0, sign, 0, 5));
+		}
+	}
+
+	@Test
 	void shrinksPastAHundredSuccessiveBlockers() {
 		// Each new centre lands on the next point. The nearest point to the origin wins.
 		final double[] x = new double[121], y = new double[x.length];
