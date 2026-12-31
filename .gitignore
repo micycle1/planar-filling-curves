@@ -1,2 +1,7 @@
 target/
 out/
+
+# Eclipse
+.classpath
+.project
+.settings/
