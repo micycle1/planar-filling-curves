@@ -1,89 +1,86 @@
-# planar-filling-curves
+[![](https://jitpack.io/v/micycle1/planar-filling-curves.svg)](https://jitpack.io/#micycle1/planar-filling-curves)
 
-Grows a curve until it fills a 2D shape at an even spacing, never crossing itself. Java 17+, on
-[JTS](https://github.com/locationtech/jts) geometry.
+# Planar Filling Curves
 
-It is a port of [Surface-Filling Curve Flows via Implicit Medial Axes](https://www.dgp.toronto.edu/projects/surface-filling-curves/)
-(Noma, Sellán, Sharp, Singh, Jacobson; SIGGRAPH 2024) from [the authors' C++](https://github.com/yutanoma/surface-filling-curve-flows),
-cut down from surfaces to the plane.
+Evenly spaced curves that grow to fill 2D shapes, in Java.
 
-![Gallery](gallery.png)
+![Eight filled shapes, each showing a different setting](gallery.png)
+
+## Overview
+
+*Planar Filling Curves* fills a shape with a winding curve that never crosses itself. The curve starts as a small loop and lengthens step by step, folding back and forth until the shape is full. It can also be grown from your own linework, such as a path that enters a shape at one point and leaves at another.
+
+The library is a 2D port of [Surface-Filling Curve Flows via Implicit Medial Axes](https://www.dgp.toronto.edu/projects/surface-filling-curves/) by *Noma et al.*, based on the authors' [C++ implementation](https://github.com/yutanoma/surface-filling-curve-flows).
+
+The *medial axis* of a curve is the set of points midway between its strands. If every strand is the same distance from the medial axis, then the strands are evenly spaced. Computing the axis itself is awkward, so the paper measures this distance indirectly. Each step works as follows:
+
+1. At each point on the curve, the largest empty disc that touches the curve there is found on either side. Its radius is the distance to the medial axis.
+2. The curve is moved to lower an energy that penalises both large discs and overall length. Large discs draw the curve into open space, while the length term stops strands from packing too tightly.
+3. If the move would cause a crossing, it is shortened until it doesn't.
+4. The curve is divided again to keep its segments a similar length.
+
+### Features
+
+* Supports polygons with holes, multipolygons, and growth without a boundary
+* Open, closed and branching curves
+* Pinned points, including on the boundary
+* Spacing that varies across the shape
+* Alignment with a vector field
+* [JTS](https://github.com/locationtech/jts) geometry as input and output
+
+## Quick Start
 
 ```java
-FillingCurve f = new FillingCurve(polygon, 8);   // any valid Polygon or MultiPolygon, holes and all
-f.run(150);
-Geometry curve = f.getCurve();                   // a LinearRing here
+Geometry polygon = ...
+double radius = 8; // half the distance between strands
+
+FillingCurve filler = new FillingCurve(polygon, radius);
+filler.run(150); // up to 150 steps
+Geometry curve = filler.getCurve();
 ```
 
-To animate, call `step()` once a frame instead:
+To animate the process, call `filler.step()` once per frame.
+
+A starting curve can be given too. Here, a path is pinned at both ends to the polygon's boundary:
 
 ```java
-f.step();
-for (LineString line : f.getLines()) {
-    beginShape();
-    for (Coordinate c : line.getCoordinates()) vertex((float) c.x, (float) c.y);
-    endShape();
-}
+Coordinate in = ...
+Coordinate out = ...
+LineString path = ... // from in to out, with at least one bend
+
+FillingCurve filler = new FillingCurve(polygon, path, radius, in, out);
 ```
 
-[`Gallery.java`](src/test/java/com/github/micycle1/planarfillingcurves/Gallery.java) has the code for each picture above.
+[`Gallery.java`](src/test/java/com/github/micycle1/planarfillingcurves/Gallery.java) contains the code for each of the pictures above.
 
-## Settings
+## Options
 
-Everything can be changed between steps. Lengths are in your drawing's units; the other numbers don't depend on them.
+Options can be changed between steps. Distances are in the units of the input geometry.
 
-| | |
-|---|---|
-| `radius` | Neighbouring strands settle about **2 × radius** apart. They keep the same distance from walls. |
-| `new FillingCurve(domain, curve, radius, pins...)` | Start from your own linework: open, closed, several pieces, or branching. Pinned vertices stay put, and may be on the boundary, for a path that enters and leaves. |
-| `setLocalRadius((x, y) -> ...)` | Spacing that varies over the plane. |
-| `setAlignment((x, y) -> vector, weight)` | Strands follow a vector field. Try 1 to 5. |
-| `setBending(weight)` | Longer, smoother, wider-set strands. Try 5 to 100. |
-| `setPowers(p, q)` | Rounder bends with low p, high q: try (1.5, 4). |
-| `setSegmentLength(h)` | Resolution, by default 0.16 × radius. At 0.3 × radius it runs about twice as fast. |
-| `setMaxRadius(r)` | How far a strand senses open space, by default 5 × radius. |
+| Method | Default | Description |
+| --- | --- | --- |
+| `setRadius(radius)` | | Neighbouring strands settle about 2 × `radius` apart, and the same distance from the boundary. |
+| `setLocalRadius((x, y) -> ...)` | | Vary the radius across the shape. |
+| `setAlignment((x, y) -> ..., weight)` | | Align strands with a vector field, given as JTS `Vector2D`s. Weights of 1 to 5 work well. |
+| `setBending(weight)` | 0 | Penalise bending, giving longer, smoother strands that are further apart. Try 5 to 100. |
+| `setPowers(p, q)` | (2, 2) | Exponents of the length and medial axis terms. A lower `p` and higher `q` give rounder bends, such as (1.5, 4). |
+| `setSegmentLength(length)` | 0.16 × `radius` | Resolution of the curve. Larger values are faster, up to about 0.4 × `radius`. |
+| `setMaxRadius(radius)` | 5 × `radius` | How far a strand can sense open space. Lower values give fewer wriggles. |
 
-Some recipes:
+### Tips
 
-- **Closer to the edge:** pass `polygon.buffer(radius)`; the outer strands then sit one radius inside the original outline.
-- **Bigger sweeps, fewer kinks:** start with a large radius and some bending, and step the radius down as it goes (the paper's figure 25).
-- **No boundary:** pass `null` for the domain and stop when you like the look of it.
+* To fill closer to the edge, pass `polygon.buffer(radius)`. The outer strands then lie one radius inside the original outline.
+* For longer sweeps, start with a large radius and some bending, then reduce the radius as the curve grows.
+* To grow without a boundary, pass `null` as the domain along with a starting curve.
+* The ends of an open line retract unless they're pinned.
+* A loop needs room to turn, so it will shrink to almost nothing in a shape that is only a few radii wide.
 
-Worth knowing:
+## Differences from the original
 
-- A loop needs room to turn. In a domain only a few radii wide it shrinks to a speck, silently.
-- An open line's loose ends retract, so pin them. A straight, unpinned one only gets shorter.
-- Speed: a 1000 × 1000 square at radius 10 is 21,000 nodes, and takes about 5 s for 120 steps on four cores.
+Working in the plane removes the need for a surface mesh: paths between points are straight lines, and polygon boundaries take the place of mesh boundaries. There are also a few deliberate changes:
 
-## What changed from the original
+* When two strands almost touch, only the part of the curve near them is held back. The original shortens the step for the whole curve, which can bring growth to a halt.
+* Energies are measured relative to the radius, so results don't depend on the units of the input.
+* The default starting curve is a small loop in the middle of each polygon, rather than a mesh triangle.
 
-The algorithm is the same: implicit medial axis by tangent discs, quadratic energy, one Newton step, backtracking, remeshing.
-In the plane much of the machinery falls away:
-
-- Geodesics are straight lines, so there is no mesh, tracing, or MMP. The rigid transforms of eq. 3 cancel.
-- With the default powers and no vector field, x and y decouple: one n × n sparse solve instead of 3n × 3n.
-- Derivatives are written out, so no autodiff.
-- Polygon rings take the place of mesh boundaries. They are subdivided to the curve's resolution, since the discs only see nodes.
-- The geodesic medial axis is gone. It stops discs leaking between nearby sheets of a surface; here the walls do that.
-
-Three deliberate differences:
-
-- **Jams.** The original uses one step size for the whole curve, so two strands almost touching can stall everything (and
-  after 100 tries it falls off the end of a function and aborts). Here, once the shared step is down to a tenth, only the
-  nodes near the contact are held back.
-- **Units.** Energies are computed in units of the radius. This makes no difference at p = q = 2. At other powers the
-  original's result depends on whether you draw in pixels or metres.
-- **Seed.** With no starting curve, the original uses a mesh triangle. This uses a small egg in the middle of each polygon.
-
-Where paper and code disagree, this follows the code: for q ≠ 2 the two disc radii are combined before taking the power, and
-the alignment term penalises each end's vector separately, so a field's sign doesn't matter.
-
-## Tests
-
-`mvn test`. `ReferenceTest` compares the port with the C++ run on flat meshes, over ten cases: disc radii and descent
-direction at each node, and the state after each step, agree to 10⁻⁶ radii. Left to run freely for up to 58 steps, it keeps
-the same nodes to within 10⁻³ radii.
-
-## Licence
-
-MIT, as the original.
+The rest of the algorithm is unchanged, and is tested against output from the C++ version.
